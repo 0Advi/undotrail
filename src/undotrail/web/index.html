@@ -1,0 +1,53 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<title>undotrail</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32' fill='none' stroke-width='4'%3E%3Cpath d='M9 30V13a7 7 0 0 1 14 0v13' stroke='%23C2277F'/%3E%3Cpath d='M17 21l6 6 6-6' stroke='%23C2277F'/%3E%3C/svg%3E">
+<link rel="preload" href="/next.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="/app.css">
+</head>
+<body>
+<svg class="sprite" aria-hidden="true">
+  <defs>
+    <!-- The marks of the eight states. The word next to a mark always says the same. -->
+    <symbol id="m-waiting" viewBox="0 0 22 22"><rect class="wash" x="4" y="4" width="14" height="14"/><path class="ink" d="M8.8 8v6M13.2 8v6"/></symbol>
+    <symbol id="m-approved" viewBox="0 0 22 22"><rect class="sheet" x="4" y="4" width="14" height="14"/><path class="ink" d="M7.6 11l2.4 2.6 4.4-5"/></symbol>
+    <symbol id="m-denied" viewBox="0 0 22 22"><circle class="none" cx="11" cy="11" r="6"/><path class="line" d="M7 15l8-8"/></symbol>
+    <symbol id="m-failed" viewBox="0 0 22 22"><path class="line" d="M6.5 6.5l9 9m0-9l-9 9"/></symbol>
+    <symbol id="m-sending" viewBox="0 0 22 22"><circle class="sheet" cx="11" cy="11" r="6"/><path class="fill half" d="M5 11a6 6 0 0 0 12 0z"/></symbol>
+    <symbol id="m-done" viewBox="0 0 22 22"><circle class="fill" cx="11" cy="11" r="5.5"/></symbol>
+    <symbol id="m-fixed" viewBox="0 0 22 22"><rect class="fill" x="6" y="6" width="10" height="10"/></symbol>
+    <symbol id="m-unknown" viewBox="0 0 22 22"><path class="wash" d="M11 2l9 9-9 9-9-9z"/><path class="ink thin" d="M8.5 9a2.5 2.5 0 1 1 3.6 2.2q-1.1.6-1.1 1.6M11 15.6v.1"/></symbol>
+    <symbol id="m-undone" viewBox="0 0 22 22"><circle class="sheet" cx="11" cy="11" r="5"/></symbol>
+    <!-- Phosphor Icons, bold, MIT license: licenses/phosphor-icons.txt -->
+    <symbol id="i-arrow-u-right-down" viewBox="0 0 256 256"><path d="M224.49,184.49l-48,48a12,12,0,0,1-17,0l-48-48a12,12,0,1,1,17-17L156,195V88a44,44,0,0,0-88,0v88a12,12,0,0,1-24,0V88a68,68,0,0,1,136,0V195l27.51-27.52a12,12,0,0,1,17,17Z"/></symbol>
+    <symbol id="i-check" viewBox="0 0 256 256"><path d="M232.49,80.49l-128,128a12,12,0,0,1-17,0l-56-56a12,12,0,1,1,17-17L96,183,215.51,63.51a12,12,0,0,1,17,17Z"/></symbol>
+    <symbol id="i-x" viewBox="0 0 256 256"><path d="M208.49,191.51a12,12,0,0,1-17,17L128,145,64.49,208.49a12,12,0,0,1-17-17L111,128,47.51,64.49a12,12,0,0,1,17-17L128,111l63.51-63.52a12,12,0,0,1,17,17L145,128Z"/></symbol>
+    <symbol id="i-magnifying-glass" viewBox="0 0 256 256"><path d="M232.49,215.51,185,168a92.12,92.12,0,1,0-17,17l47.53,47.54a12,12,0,0,0,17-17ZM44,112a68,68,0,1,1,68,68A68.07,68.07,0,0,1,44,112Z"/></symbol>
+    <symbol id="i-caret-right" viewBox="0 0 256 256"><path d="M184.49,136.49l-80,80a12,12,0,0,1-17-17L159,128,87.51,56.49a12,12,0,1,1,17-17l80,80A12,12,0,0,1,184.49,136.49Z"/></symbol>
+    <symbol id="i-copy" viewBox="0 0 256 256"><path d="M216,28H88A12,12,0,0,0,76,40V76H40A12,12,0,0,0,28,88V216a12,12,0,0,0,12,12H168a12,12,0,0,0,12-12V180h36a12,12,0,0,0,12-12V40A12,12,0,0,0,216,28ZM156,204H52V100H156Zm48-48H180V88a12,12,0,0,0-12-12H100V52H204Z"/></symbol>
+    <symbol id="i-arrow-left" viewBox="0 0 256 256"><path d="M228,128a12,12,0,0,1-12,12H69l51.52,51.51a12,12,0,0,1-17,17l-72-72a12,12,0,0,1,0-17l72-72a12,12,0,0,1,17,17L69,116H216A12,12,0,0,1,228,128Z"/></symbol>
+    <symbol id="i-arrow-up" viewBox="0 0 256 256"><path d="M208.49,120.49a12,12,0,0,1-17,0L140,69V216a12,12,0,0,1-24,0V69L64.49,120.49a12,12,0,0,1-17-17l72-72a12,12,0,0,1,17,0l72,72A12,12,0,0,1,208.49,120.49Z"/></symbol>
+    <symbol id="i-keyboard" viewBox="0 0 256 256"><path d="M224,44H32A20,20,0,0,0,12,64V192a20,20,0,0,0,20,20H224a20,20,0,0,0,20-20V64A20,20,0,0,0,224,44Zm-4,144H36V68H220ZM52,128a12,12,0,0,1,12-12H192a12,12,0,0,1,0,24H64A12,12,0,0,1,52,128Zm0-36A12,12,0,0,1,64,80H192a12,12,0,0,1,0,24H64A12,12,0,0,1,52,92Zm0,72a12,12,0,0,1,12-12h8a12,12,0,0,1,0,24H64A12,12,0,0,1,52,164Zm108,0a12,12,0,0,1-12,12H108a12,12,0,0,1,0-24h40A12,12,0,0,1,160,164Zm44,0a12,12,0,0,1-12,12h-8a12,12,0,0,1,0-24h8A12,12,0,0,1,204,164Z"/></symbol>
+    <symbol id="i-plugs" viewBox="0 0 256 256"><path d="M137,168l11.52-11.51a12,12,0,0,0-17-17L120,151l-15-15,11.52-11.51a12,12,0,0,0-17-17L88,119,72.49,103.51a12,12,0,0,0-17,17L59,124,38.54,144.49a36,36,0,0,0,0,50.91l2.55,2.54L15.51,223.51a12,12,0,0,0,17,17l25.57-25.58,2.54,2.55a36.06,36.06,0,0,0,50.91,0L132,197l3.51,3.52a12,12,0,0,0,17-17ZM94.54,200.49a12,12,0,0,1-17,0L55.51,178.43a12,12,0,0,1,0-17L76,141l39,39Zm146-185a12,12,0,0,0-17,0L197.94,41.09l-2.54-2.55a36.05,36.05,0,0,0-50.91,0L124,59l-3.51-3.52a12,12,0,0,0-17,17l80,80a12,12,0,0,0,17-17L197,132l20.49-20.49a36,36,0,0,0,0-50.91l-2.55-2.54,25.58-25.57A12,12,0,0,0,240.49,15.51Zm-40,79L180,115,141,76l20.49-20.49a12,12,0,0,1,17,0l22.06,22.06a12,12,0,0,1,0,17Z"/></symbol>
+    <symbol id="i-eye-slash" viewBox="0 0 256 256"><path d="M56.88,31.93A12,12,0,1,0,39.12,48.07l16,17.65C20.67,88.66,5.72,121.58,5,123.13a12.08,12.08,0,0,0,0,9.75c.37.82,9.13,20.26,28.49,39.61C59.37,198.34,92,212,128,212a131.34,131.34,0,0,0,51-10l20.09,22.1a12,12,0,0,0,17.76-16.14ZM128,188c-29.59,0-55.47-10.73-76.91-31.88A130.69,130.69,0,0,1,29.52,128c5.27-9.31,18.79-29.9,42-44.29l90.09,99.11A109.33,109.33,0,0,1,128,188Zm123-55.12c-.36.81-9,20-28,39.16a12,12,0,1,1-17-16.9A130.48,130.48,0,0,0,226.48,128a130.36,130.36,0,0,0-21.57-28.12C183.46,78.73,157.59,68,128,68c-3.35,0-6.7.14-10,.42a12,12,0,1,1-2-23.91c3.93-.34,8-.51,12-.51,36,0,68.63,13.67,94.49,39.52,19.35,19.35,28.11,38.8,28.48,39.61A12.08,12.08,0,0,1,251,132.88Z"/></symbol>
+  </defs>
+</svg>
+<a class="skip" href="#main">Skip to the actions</a>
+<header class="top">
+  <a class="brand" href="#/"><svg class="icon"><use href="#i-arrow-u-right-down"/></svg>undotrail</a>
+  <nav aria-label="Pages"><a href="#/" data-page="actions">Actions</a><a href="#/protection" data-page="protection">Protection</a></nav>
+  <label class="find"><svg class="icon" aria-hidden="true"><use href="#i-magnifying-glass"/></svg><input id="find" type="search" placeholder="Find a tool, value or id" aria-label="Find a tool, value or id" autocomplete="off" spellcheck="false"><kbd>/</kbd></label>
+  <a id="need" class="need" hidden></a>
+  <button id="help" class="plain" aria-label="Shortcuts and marks"><svg class="icon"><use href="#i-keyboard"/></svg></button>
+</header>
+<p id="trouble" class="trouble" role="alert" hidden></p>
+<div id="app" class="app"><main id="main" tabindex="-1"></main><aside id="detail" aria-label="Details" hidden></aside></div>
+<dialog id="sheet" aria-labelledby="sheet-title"></dialog>
+<p id="say" class="quiet" role="status" aria-live="polite"></p>
+<script type="module" src="/app.js"></script>
+</body>
+</html>

@@ -80,11 +80,13 @@ class Rule(_Model):
             value = getattr(self, part)
             raw = value.model_dump() if isinstance(value, BaseModel) else value
             _check_patterns(raw)
-            for name in _names(raw):
+            for name in placeholders(raw):
                 if name.split(".")[0] not in ok:
                     options = ", ".join(sorted(ok))
                     raise ValueError(f"{part}: {{{{{name}}}}} isn't available here (use {options})")
-        if any(n.split(".")[1:2] == [k] for k in self.redact for n in _names(self.model_dump(include={"undo"}))):
+        if any(
+            n.split(".")[1:2] == [k] for k in self.redact for n in placeholders(self.model_dump(include={"undo"}))
+        ):
             raise ValueError("undo can't use an argument that `redact` keeps out of the journal")
         if self.kind == "read" and (self.send or self.verify or self.undo or self.approve):
             raise ValueError("a read can't have send, verify, undo or approve")
@@ -98,7 +100,11 @@ class Rule(_Model):
     @property
     def filled(self) -> set[str]:
         """What we fill in whatever the agent says. It needn't see this, and it doesn't tell calls apart."""
-        return {k for k, template in self.send.items() if not any(n.startswith("args.") for n in _names(template))}
+        return {
+            k
+            for k, template in self.send.items()
+            if not any(n.startswith("args.") for n in placeholders(template))
+        }
 
     def same_call(self, args: Mapping[str, Any]) -> dict[str, Any]:
         """The arguments that make two calls the same."""
@@ -109,13 +115,13 @@ class Rule(_Model):
     @property
     def looks_for_a_unique_mark(self) -> bool:
         """What `verify` finds then is certainly ours."""
-        names = _names(self.verify.match) + _names(self.verify.args) if self.verify else []
+        names = placeholders(self.verify.match) + placeholders(self.verify.args) if self.verify else []
         return "marker" in names or "key" in names
 
     @property
     def safe_to_resend(self) -> bool:
         """The server itself drops a repeat, because it gets our key or the action is naturally repeatable."""
-        return self.idempotent or any(name == "key" for name in _names(self.send))
+        return self.idempotent or any(name == "key" for name in placeholders(self.send))
 
     def needs_approval(self, args: Mapping[str, Any]) -> bool:
         if isinstance(self.approve, bool):
@@ -214,7 +220,7 @@ def _expand_env(value: Any) -> Any:
     return value
 
 
-def _names(value: Any) -> list[str]:
+def placeholders(value: Any) -> list[str]:
     return [n.strip() for t in _texts(value) for m in PLACEHOLDER.finditer(t) for n in m[1].split("??")]
 
 

@@ -318,14 +318,14 @@ class Engine:
 
     # -- looking ------------------------------------------------------------------------------------------
 
-    def _look_id(self, action: Action, rule: Rule) -> str:
+    def look_id(self, name: str, rule: Rule) -> str:
         v = rule.verify.model_dump_json() if rule.verify else ""
-        return hashlib.sha256(json.dumps([action.name, v, rule.send], sort_keys=True).encode()).hexdigest()
+        return hashlib.sha256(json.dumps([name, v, rule.send], sort_keys=True).encode()).hexdigest()
 
     def _look_is_proven(self, action: Action, rule: Rule) -> bool:
         if rule.verify and rule.verify.trust:
             return True
-        return self.journal.look_works(self._look_id(action, rule)) is True
+        return self.journal.look_works(self.look_id(action.name, rule)) is True
 
     async def _try_the_look(self, action: Action, args: Mapping[str, Any], rule: Rule, before: Look) -> None:
         """After a call that worked, see whether the rule finds what is certainly there and wasn't before."""
@@ -336,7 +336,7 @@ class Engine:
                 break
             await asyncio.sleep(self.config.settle)
         if before == "absent" and after != "unknown":
-            self.journal.record_look(self._look_id(action, rule), after == "there")
+            self.journal.record_look(self.look_id(action.name, rule), after == "there")
         if after == "absent":
             log.error(
                 "the verify rule for %s doesn't work: action %s went through, but the rule doesn't find it. "
@@ -358,7 +358,7 @@ class Engine:
         if look == "unknown" or self._look_is_proven(action, rule):
             return look, item
         if look == "there" and (before == "absent" or rule.looks_for_a_unique_mark):
-            self.journal.record_look(self._look_id(action, rule), True)
+            self.journal.record_look(self.look_id(action.name, rule), True)
             return look, item
         return "unknown", None
 
@@ -484,6 +484,15 @@ class Engine:
                 break
             self.journal.move(outcome.action, "approved", owner=None, note="approved by undoing it")
         return outcome
+
+    def expired(self, action: Action) -> bool:
+        """Whether a yes would come too late: the same call would count as a new one by now."""
+        window = self._window(self.config.rule(action.server, action.tool, action.args), action.undoes)
+        return (
+            action.state in ("waiting", "approved")
+            and window is not None
+            and time.time() - action.created > window
+        )
 
     def undo_plan(self, actions: list[Action]) -> list[Step]:
         """What undoing these would do, newest first."""

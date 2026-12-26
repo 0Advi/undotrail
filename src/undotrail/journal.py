@@ -21,17 +21,21 @@ CREATE TABLE IF NOT EXISTS actions (
     id TEXT PRIMARY KEY, run TEXT NOT NULL, server TEXT NOT NULL, tool TEXT NOT NULL, args TEXT NOT NULL,
     fingerprint TEXT NOT NULL, state TEXT NOT NULL, owner TEXT, attempts INTEGER NOT NULL DEFAULT 0,
     result TEXT, value TEXT, note TEXT NOT NULL DEFAULT '', undoes TEXT REFERENCES actions(id),
-    created REAL NOT NULL, updated REAL NOT NULL
+    created REAL NOT NULL, updated REAL NOT NULL, asked INTEGER NOT NULL DEFAULT 1
 );
 CREATE INDEX IF NOT EXISTS actions_fingerprint ON actions(fingerprint, created);
 CREATE INDEX IF NOT EXISTS actions_state ON actions(state);
 CREATE INDEX IF NOT EXISTS actions_run ON actions(run, created);
+CREATE INDEX IF NOT EXISTS actions_undoes ON actions(undoes);
 CREATE TABLE IF NOT EXISTS events (
     seq INTEGER PRIMARY KEY AUTOINCREMENT, action TEXT NOT NULL REFERENCES actions(id),
     at REAL NOT NULL, state TEXT NOT NULL, note TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS events_action ON events(action);
 CREATE TABLE IF NOT EXISTS owners (id TEXT PRIMARY KEY, expires REAL NOT NULL);
+CREATE TABLE IF NOT EXISTS runs (
+    id TEXT PRIMARY KEY, owner TEXT NOT NULL, client TEXT NOT NULL, folder TEXT NOT NULL, started REAL NOT NULL
+);
 CREATE TABLE IF NOT EXISTS looks (id TEXT PRIMARY KEY, works INTEGER NOT NULL, at REAL NOT NULL);
 """
 VERSION = 2
@@ -58,6 +62,7 @@ class Action:
     undoes: str | None
     created: float
     updated: float
+    asked: int = 1
 
     @property
     def marker(self) -> str:
@@ -84,6 +89,8 @@ class Journal:
             version = self.db.execute("PRAGMA user_version").fetchone()[0]
             if version > VERSION:
                 raise ValueError(f"{self.path} was made by a newer undotrail; please update")
+            if version == 1:
+                self.db.execute("ALTER TABLE actions ADD COLUMN asked INTEGER NOT NULL DEFAULT 1")
             for statement in SCHEMA.split(";"):
                 if statement.strip():
                     self.db.execute(statement)
@@ -140,6 +147,8 @@ class Journal:
                 (fingerprint, *SETTLED, 0 if window is None else now - window),
             ).fetchone()
             if row:
+                self.db.execute("UPDATE actions SET asked = asked + 1 WHERE id = ?", (row["id"],))
+                self._event(row["id"], row["state"], "asked again")
                 return self._action(row), False
             new = uuid.uuid4().hex[:16]
             self.db.execute(
@@ -218,16 +227,59 @@ class Journal:
         rows = self.db.execute("SELECT at, state, note FROM events WHERE action = ? ORDER BY seq", (action_id,))
         return [dict(r) for r in rows]
 
-    def decide(self, action: Action, verdict: str) -> str:
+    def note(self, action: Action, text: str) -> None:
+        """Add to the history of an action without changing it."""
+        with self._write():
+            self._event(action.id, action.state, text)
+
+    def since(self, seq: int, limit: int = 500) -> tuple[int, list[Action]]:
+        """The actions with something new after this event, and the number of the last event."""
+        last = self.db.execute("SELECT COALESCE(MAX(seq), 0) FROM events").fetchone()[0]
+        rows = self.db.execute(
+            """SELECT * FROM actions WHERE id IN (SELECT DISTINCT action FROM events WHERE seq > ? AND seq <= ?)
+               ORDER BY created DESC, rowid DESC LIMIT ?""",
+            (seq, last, limit),
+        )
+        return last, [self._action(r) for r in rows]
+
+    def undo_of(self, action_id: str) -> Action | None:
+        """The latest attempt to undo this action."""
+        row = self.db.execute(
+            "SELECT * FROM actions WHERE undoes = ? ORDER BY created DESC, rowid DESC LIMIT 1", (action_id,)
+        ).fetchone()
+        return self._action(row) if row else None
+
+    def open_run(self, run: str, owner: str, client: str, folder: str) -> None:
+        with self._write():
+            self.db.execute(
+                "INSERT INTO runs VALUES (?, ?, ?, ?, ?) ON CONFLICT(id) DO UPDATE SET client = excluded.client",
+                (run, owner, client, folder, time.time()),
+            )
+
+    def runs(self, limit: int = 50) -> list[dict[str, Any]]:
+        """Sessions that changed something or tried to, the latest first."""
+        rows = self.db.execute(
+            """SELECT a.run AS id, MIN(a.created) AS first, MAX(a.updated) AS last, COUNT(*) AS actions,
+                      r.client AS client, r.folder AS folder,
+                      EXISTS (SELECT 1 FROM owners o WHERE o.id = r.owner AND o.expires >= ?) AS connected
+               FROM actions a LEFT JOIN runs r ON r.id = a.run
+               GROUP BY a.run ORDER BY MAX(a.created) DESC LIMIT ?""",
+            (time.time(), limit),
+        )
+        return [dict(r) | {"connected": bool(r["connected"])} for r in rows]
+
+    def decide(self, action: Action, verdict: str, reason: str = "") -> str:
         """A person's decision. Returns the new state, or raises ValueError if it doesn't apply."""
         moves = {
             "approve": ("waiting", "approved"),
             "deny": ("waiting", "denied"),
             "happened": ("unknown", "done"),
             "nothing": ("unknown", "failed"),
+            "withdraw": ("approved", "waiting"),
         }
         before, after = moves[verdict]
-        if action.state != before or not self.move(action, after, owner=None, note=f"a person said: {verdict}"):
+        said = f"a person said: {verdict}" + (f": {reason}" if reason else "")
+        if action.state != before or not self.move(action, after, owner=None, note=said):
             now = self.get(action.id)
             raise ValueError(f"{action.id} is {now.state if now else 'gone'}, not {before}")
         return after

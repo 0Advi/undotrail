@@ -288,7 +288,12 @@ def ui(args: argparse.Namespace, config: Config, journal: Journal) -> None:
     token = secrets.token_urlsafe(24)
     # After the #, so that the token is never sent as part of an address or kept in a log.
     address = f"http://127.0.0.1:{args.port}/#{token}"
-    print(f"Dashboard: {address}")
+    print(f"Dashboard: {address}", flush=True)
     if not args.no_open:
         webbrowser.open(address)
-    uvicorn.run(app(config, journal, token), host="127.0.0.1", port=args.port, log_level="warning")
+    uvicorn.run(
+        app(config, journal, token, where=str(args.config.resolve())),
+        host="127.0.0.1",
+        port=args.port,
+        log_level="warning",
+    )

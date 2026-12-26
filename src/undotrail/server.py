@@ -5,6 +5,7 @@ from __future__ import annotations
 import copy
 import json
 import logging
+import os
 from typing import Any
 
 import mcp_types as types
@@ -85,7 +86,7 @@ def answer(outcome: Outcome) -> types.CallToolResult:
             error=True,
         )
     if a.state == "denied":
-        return say(f"[undotrail] Not done: a person said no to this (action {a.id}). Don't try again.", error=True)
+        return say(f"[undotrail] Not done. {a.note.capitalize()} (action {a.id}). Don't try again.", error=True)
     if a.state == "failed":
         note = f"[undotrail] This had no effect (action {a.id}): {a.note}. It is safe to call again."
         if saved:
@@ -108,6 +109,7 @@ def answer(outcome: Outcome) -> types.CallToolResult:
 class Gateway:
     def __init__(self, engine: Engine) -> None:
         self.engine = engine
+        self._met = False
         self.server: Server[Any] = Server(
             "undotrail",
             version=__version__,
@@ -125,6 +127,15 @@ class Gateway:
             return next(iter(self.engine.upstreams)), name
         server, _, tool = name.partition("__")
         return server, tool
+
+    def _meet(self, ctx: Any) -> None:
+        """Remember who is asking, for the record."""
+        if self._met:
+            return
+        self._met = True
+        params = getattr(getattr(ctx, "session", None), "client_params", None)
+        name = params.client_info.name if params else ""
+        self.engine.journal.open_run(self.engine.run, self.engine.owner, name, os.getcwd())
 
     async def list_tools(self, _ctx: Any, _params: Any) -> types.ListToolsResult:
         tools = []
@@ -151,7 +162,8 @@ class Gateway:
                 tools.append(shown)
         return types.ListToolsResult(tools=[*tools, HISTORY, UNDO])
 
-    async def call_tool(self, _ctx: Any, params: types.CallToolRequestParams) -> types.CallToolResult:
+    async def call_tool(self, ctx: Any, params: types.CallToolRequestParams) -> types.CallToolResult:
+        self._meet(ctx)
         args = dict(params.arguments or {})
         if params.name == HISTORY.name:
             limit = args.get("limit", 50)
