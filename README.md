@@ -8,6 +8,12 @@ retry from happening twice, writes down everything that was changed, and can und
 [![CI](https://github.com/0Advi/undotrail/actions/workflows/ci.yml/badge.svg)](https://github.com/0Advi/undotrail/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 
+> [!WARNING]
+> **Early version. Don't put it in front of real money or anything else that matters yet.** A review of 0.1 found
+> everyday situations in which it can still act twice: a server that is slower than the time limit, many network
+> errors that it takes for a clear "no", a laptop that sleeps in the middle of a call, and two projects with a server
+> of the same name. It can also skip a call that you meant to repeat. All of this is being fixed for 0.2.
+
 See it in ten seconds, with nothing to set up but [uv](https://docs.astral.sh/uv/):
 
 ```bash
@@ -28,9 +34,9 @@ With undotrail
 
 ## What you get
 
-- **No accidental doubles.** An identical call gets the first call's answer. It doesn't run again.
+- **Fewer accidental doubles.** An identical call gets the first call's answer. It doesn't run again.
 - **Lost answers get checked.** After a timeout or a crash, undotrail looks whether the action went through. If it
-  can't tell, it stops and asks you. It never guesses.
+  can't tell, it stops and asks you. (In 0.1 it still takes too many errors for a clear "no".)
 - **Undo.** One action, or everything that a session did, newest first.
 - **Your OK for risky things.** Ask before every deletion, or only for refunds above 1000.
 - **A record.** Every change, with its arguments, its answer and its history, in a file on your computer.
@@ -118,7 +124,8 @@ If the API takes an idempotency key, one line is enough: `send: { idempotency_ke
 | `undotrail resolve ID happened` (or `nothing`) | Settle an unclear action after you have checked |
 | `undotrail undo ID`, `undo --run RUN` | Reverse one action, or a whole session |
 
-Your agent gets two tools as well: `undotrail_history` and `undotrail_undo`. It can't approve its own actions.
+Your agent gets two tools as well: `undotrail_history` and `undotrail_undo`. It has no tool to approve its own actions,
+but an agent that can run commands as you could.
 
 ## Does it work?
 
@@ -139,7 +146,7 @@ in which the server can fail. The payment service is a pretend one that we wrote
 
 - **Promise "exactly once" against any server.** If the server takes an idempotency key, a retry is always safe. If
   undotrail can only look, a request that is still on its way can land just after it looked. It looks twice, a few
-  seconds apart, which makes this unlikely but not impossible.
+  seconds apart. With a server that is slower than the time limit, that isn't enough: 0.1 then sends twice.
 - **Undo what can't be undone.** An email that was read stays read.
 - **Protect what goes around it.** An agent with a shell and your keys doesn't need these tools.
 - **Pass on resources and prompts** of the servers. For now it passes on tools only.
