@@ -140,7 +140,8 @@ class Gateway:
                     schema = copy.deepcopy(tool.input_schema)
                     schema.setdefault("type", "object")
                     properties = schema.setdefault("properties", {})
-                    for filled in self.engine.config.rule(name, tool.name).filled:
+                    rules = self.engine.config.rules(name, tool.name)
+                    for filled in set.intersection(*(r.filled for r in rules)) if rules else ():
                         properties.pop(filled, None)
                         if filled in schema.get("required", []):
                             schema["required"].remove(filled)
@@ -164,11 +165,11 @@ class Gateway:
         server, tool = self.private(params.name)
         if server not in self.engine.upstreams:
             return say(f"[undotrail] There is no tool {params.name}.", error=True)
+        again = str(args.pop(AGAIN, "") or "")
         try:
             if not self.engine.upstreams[server].tools:
                 await self.engine.upstreams[server].refresh()
-            if self.engine.is_write(server, tool):
-                again = str(args.pop(AGAIN, "") or "")
+            if self.engine.is_write(server, tool, args):
                 return answer(await self.engine.write(server, tool, args, again))
             return await self.engine.read(server, tool, args)
         except (NotSent, Unclear) as e:

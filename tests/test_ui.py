@@ -33,7 +33,8 @@ async def test_nothing_without_the_token(web):
 
 async def test_decisions(web):
     client, e, ok = web
-    a, b, c = add(e, "waiting"), add(e, "unknown"), add(e, "done")
+    a, b, c = add(e, "waiting"), add(e, "unknown"), add(e, "sending")
+    e.journal.move(c, "done", owner=None, value={"id": 1})
     rows = {r["id"]: r for r in (await client.get("/api/actions", headers=ok)).json()}
     assert rows[c.id]["can_undo"] and not rows[a.id]["can_undo"]
     assert (await client.post(f"/api/actions/{a.id}/approve", headers=ok)).json() == {"ok": True}

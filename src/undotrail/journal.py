@@ -32,8 +32,9 @@ CREATE TABLE IF NOT EXISTS events (
 );
 CREATE INDEX IF NOT EXISTS events_action ON events(action);
 CREATE TABLE IF NOT EXISTS owners (id TEXT PRIMARY KEY, expires REAL NOT NULL);
+CREATE TABLE IF NOT EXISTS looks (id TEXT PRIMARY KEY, works INTEGER NOT NULL, at REAL NOT NULL);
 """
-VERSION = 1
+VERSION = 2
 
 # These block an identical call: always while the outcome is open, otherwise within the time window.
 OPEN = ("sending", "unknown")
@@ -230,6 +231,21 @@ class Journal:
             now = self.get(action.id)
             raise ValueError(f"{action.id} is {now.state if now else 'gone'}, not {before}")
         return after
+
+    # -- looks: does a verify rule see what it should? ----------------------------------------------------
+
+    def look_works(self, look: str) -> bool | None:
+        """Whether it was seen to work, seen to fail, or never tried."""
+        row = self.db.execute("SELECT works FROM looks WHERE id = ?", (look,)).fetchone()
+        return bool(row[0]) if row else None
+
+    def record_look(self, look: str, works: bool) -> None:
+        with self._write():
+            self.db.execute(
+                """INSERT INTO looks VALUES (?, ?, ?)
+                   ON CONFLICT(id) DO UPDATE SET works = excluded.works, at = excluded.at""",
+                (look, works, time.time()),
+            )
 
     # -- owners -------------------------------------------------------------------------------------------
 

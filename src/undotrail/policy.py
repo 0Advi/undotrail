@@ -13,8 +13,9 @@ from typing import Any, Literal
 import yaml
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
 
-# A question mark after the name means: if there is no such value, put nothing there.
-PLACEHOLDER = re.compile(r"\{\{\s*([\w.]+\??)\s*\}\}")
+# {{a.b}}, {{a.b?}} (nothing if there is no such value), {{a ?? b}} (the first that there is), and
+# {{a | regex}} (the part of the text that the group in the regular expression matches).
+PLACEHOLDER = re.compile(r"\{\{\s*([\w.]+(?:\s*\?\?\s*[\w.]+)*)(\?)?\s*(?:\|\s*(.+?)\s*)?\}\}")
 ENV = re.compile(r"\$\{(\w+)\}")
 ROOTS = {"args", "result", "marker", "key"}
 
@@ -40,13 +41,14 @@ class Verify(_Model):
     match: dict[str, Any] = Field(default_factory=dict)
     missing_error: str | None = None
     gone: bool = False
+    trust: bool = False
 
     @model_validator(mode="after")
     def _says_something(self) -> Verify:
         if not self.match and not self.missing_error:
             raise ValueError("verify needs `match` or `missing_error`, or it would always say the same")
         if self.missing_error:
-            re.compile(self.missing_error)
+            _compiles(self.missing_error)
         return self
 
 
@@ -58,6 +60,7 @@ class Undo(_Model):
 
 
 class Rule(_Model):
+    when: dict[str, Any] = Field(default_factory=dict)
     kind: Literal["read", "write"] | None = None
     send: dict[str, Any] = Field(default_factory=dict)
     verify: Verify | None = None
@@ -76,13 +79,21 @@ class Rule(_Model):
         for part, ok in allowed.items():
             value = getattr(self, part)
             raw = value.model_dump() if isinstance(value, BaseModel) else value
+            _check_patterns(raw)
             for name in _names(raw):
                 if name.split(".")[0] not in ok:
                     options = ", ".join(sorted(ok))
                     raise ValueError(f"{part}: {{{{{name}}}}} isn't available here (use {options})")
+        if any(n.split(".")[1:2] == [k] for k in self.redact for n in _names(self.model_dump(include={"undo"}))):
+            raise ValueError("undo can't use an argument that `redact` keeps out of the journal")
         if self.kind == "read" and (self.send or self.verify or self.undo or self.approve):
             raise ValueError("a read can't have send, verify, undo or approve")
         return self
+
+    def fits(self, args: Mapping[str, Any]) -> bool:
+        """Whether `when` holds. A value that can't be compared counts as fitting, so that no rule is dodged."""
+        found = ((lookup(args, path), want) for path, want in self.when.items())
+        return all(value is not MISSING and judge(value, want) is not False for value, want in found)
 
     @property
     def filled(self) -> set[str]:
@@ -94,6 +105,12 @@ class Rule(_Model):
         if self.identity is not None:
             return {k: v for k, v in args.items() if k in self.identity}
         return {k: v for k, v in args.items() if k not in self.filled and k not in self.ignore}
+
+    @property
+    def looks_for_a_unique_mark(self) -> bool:
+        """What `verify` finds then is certainly ours."""
+        names = _names(self.verify.match) + _names(self.verify.args) if self.verify else []
+        return "marker" in names or "key" in names
 
     @property
     def safe_to_resend(self) -> bool:
@@ -124,7 +141,7 @@ class Server(_Model):
 
 class Config(_Model):
     servers: dict[str, Server] = Field(min_length=1)
-    tools: dict[str, Rule] = Field(default_factory=dict)
+    tools: dict[str, Rule | list[Rule]] = Field(default_factory=dict)
     journal: str = "~/.undotrail/journal.db"
     window: float = Field(default=86400, ge=0)
     timeout: float = Field(default=60, gt=0)
@@ -144,12 +161,17 @@ class Config(_Model):
                 raise ValueError(f"tool rule {name!r}: write it as server.tool, with a server from `servers`")
         return self
 
-    def rule(self, server: str, tool: str) -> Rule:
-        """The exact rule for a tool, or the first pattern that fits, or an empty rule."""
+    def rules(self, server: str, tool: str) -> list[Rule]:
+        """The rules under the exact name of a tool, or else under the first pattern that fits."""
         full = f"{server}.{tool}"
-        if full in self.tools:
-            return self.tools[full]
-        return next((r for pattern, r in self.tools.items() if fnmatch.fnmatchcase(full, pattern)), Rule())
+        found = self.tools.get(full)
+        if found is None:
+            found = next((r for pattern, r in self.tools.items() if fnmatch.fnmatchcase(full, pattern)), [])
+        return found if isinstance(found, list) else [found]
+
+    def rule(self, server: str, tool: str, args: Mapping[str, Any]) -> Rule:
+        """The first rule whose `when` fits this call, or an empty one."""
+        return next((r for r in self.rules(server, tool) if r.fits(args)), Rule())
 
     @property
     def journal_path(self) -> Path:
@@ -193,11 +215,31 @@ def _expand_env(value: Any) -> Any:
 
 
 def _names(value: Any) -> list[str]:
+    return [n.strip() for t in _texts(value) for m in PLACEHOLDER.finditer(t) for n in m[1].split("??")]
+
+
+def _compiles(pattern: str) -> None:
+    try:
+        re.compile(pattern)
+    except re.error as e:
+        raise ValueError(f"{pattern!r} isn't a regular expression: {e}") from None
+
+
+def _check_patterns(value: Any) -> None:
+    for text in _texts(value):
+        for m in PLACEHOLDER.finditer(text):
+            if m[3]:
+                _compiles(m[3])
+        if "{{" in PLACEHOLDER.sub("", text):
+            raise ValueError(f"can't read the placeholder in {text!r}")
+
+
+def _texts(value: Any) -> list[str]:
     if isinstance(value, dict):
-        return [n for v in value.values() for n in _names(v)]
+        return [t for v in value.values() for t in _texts(v)]
     if isinstance(value, list):
-        return [n for v in value for n in _names(v)]
-    return [n.rstrip("?") for n in PLACEHOLDER.findall(value)] if isinstance(value, str) else []
+        return [t for v in value for t in _texts(v)]
+    return [value] if isinstance(value, str) else []
 
 
 class _Missing:
@@ -229,17 +271,20 @@ def render(template: Any, context: Mapping[str, Any]) -> Any:
     if not isinstance(template, str):
         return template
 
-    def get(name: str) -> Any:
-        optional = name.endswith("?")
-        value = lookup(context, name.rstrip("?"))
-        if optional and (value is MISSING or value is None):
-            return ""
-        if value is MISSING or (value is None and name.startswith("result")):
-            raise PolicyError(f"{{{{{name}}}}} has no value")
-        return value
+    def get(m: re.Match[str]) -> Any:
+        names, optional, pattern = m[1], m[2], m[3]
+        found = (lookup(context, n.strip()) for n in names.split("??"))
+        value = next((v for v in found if v is not MISSING and v is not None), None)
+        if value is not None and pattern:
+            part = re.search(pattern, str(value))
+            value = part[part.re.groups and 1] if part else None
+            value = int(value) if value and value.isdecimal() else value
+        if value is None and not optional:
+            raise PolicyError(f"{m[0]} has no value")
+        return "" if value is None else value
 
     whole = PLACEHOLDER.fullmatch(template.strip())
-    return get(whole[1]) if whole else PLACEHOLDER.sub(lambda m: str(get(m[1])), template)
+    return get(whole) if whole else PLACEHOLDER.sub(lambda m: str(get(m)), template)
 
 
 _OPS: dict[str, Callable[[Any, Any], Any]] = {

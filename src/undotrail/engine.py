@@ -10,7 +10,7 @@ import re
 import time
 import uuid
 from collections.abc import Coroutine, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any, Literal, TypeVar
 
 import mcp_types as types
@@ -32,6 +32,19 @@ class Outcome:
 
     action: Action
     repeat: bool
+
+
+@dataclass(frozen=True)
+class Step:
+    """What undoing would do about one action."""
+
+    action: Action
+    # undo: it is reversed. cannot: it stays, and the undo goes on. stops: the undo can't go past it.
+    # not_reached: it lies behind such a stop. nothing: there is nothing to reverse.
+    plan: Literal["undo", "cannot", "stops", "not_reached", "nothing"]
+    reason: str = ""
+    tool: str = ""
+    args: dict[str, Any] = field(default_factory=dict)
 
 
 def fingerprint(server: str, tool: str, args: Mapping[str, Any], again: str = "") -> str:
@@ -103,22 +116,25 @@ class Engine:
 
     # -- calls --------------------------------------------------------------------------------------------
 
-    def is_write(self, server: str, tool: str) -> bool:
-        """What the config says, or else what the server says. A tool that nobody describes counts as a write."""
-        rule = self.config.rule(server, tool)
-        if rule.kind:
-            return rule.kind == "write"
-        if rule.send or rule.verify or rule.undo or rule.approve:
+    def is_write(self, server: str, tool: str, args: Mapping[str, Any] | None = None) -> bool:
+        """What the config says, or else what the server says. A tool that nobody describes counts as a write.
+
+        Without arguments: whether it can be one.
+        """
+        rules = self.config.rules(server, tool) if args is None else [self.config.rule(server, tool, args)]
+        if any(r.kind == "write" or r.send or r.verify or r.undo or r.approve for r in rules):
             return True
+        if any(r.kind == "read" and (args is not None or not r.when) for r in rules):
+            return False
         known = self.upstreams[server].tools.get(tool)
         return not (known and known.annotations and known.annotations.read_only_hint)
 
     async def read(self, server: str, tool: str, args: dict[str, Any]) -> types.CallToolResult:
-        timeout = self.config.rule(server, tool).timeout or self.config.timeout
+        timeout = self.config.rule(server, tool, args).timeout or self.config.timeout
         return await self.upstreams[server].call(tool, args, timeout)
 
     async def write(self, server: str, tool: str, args: dict[str, Any], again: str = "") -> Outcome:
-        rule = self.config.rule(server, tool)
+        rule = self.config.rule(server, tool, args)
         return await self._start(
             rule,
             server=server,
@@ -166,7 +182,7 @@ class Engine:
     async def _drive(self, action: Action, args: dict[str, Any], new: bool) -> Outcome:
         """Take an action as far as it goes now."""
         repeat = not new
-        rule = self.config.rule(action.server, action.tool)
+        rule = self.config.rule(action.server, action.tool, args)
         started = time.monotonic()
         patience = (rule.timeout or self.config.timeout) + self.config.settle
         looked = False
@@ -241,6 +257,9 @@ class Engine:
             self.journal.move(action, "failed", owner=mine, note=f"not sent: the rule doesn't fit: {e}")
             return self._now(action)
         timeout = rule.timeout or self.config.timeout
+        before: Look | None = None
+        if rule.verify and not self._look_is_proven(action, rule):
+            before, _ = await self._look(action, args, rule, settle=False)
         doubt = ""  # why an earlier try may have had an effect after all
         for left in range(self.config.retries, -1, -1):
             if not self.journal.move(action, "sending", owner=mine, note="sending", sent=True):
@@ -260,11 +279,13 @@ class Engine:
             else:
                 if not result.is_error:
                     self._finish(action, result, value_of(result), "")
+                    if before:
+                        self._spawn(self._try_the_look(action, args, rule, before))
                     return self._now(action)
                 why, error = text_of(result) or "the tool reported an error", result
                 if not BROKE.search(why):
                     # The tool said no. Look anyway if we can: some report an error after the fact.
-                    look, item = await self._look(action, args, rule, settle=False)
+                    look, item = await self._judged_look(action, args, rule, before, settle=False)
                     if look == "there":
                         self._finish(action, None, item, f"reported an error, but it is there: {why}")
                     elif look == "unknown" and (rule.verify or doubt):
@@ -274,7 +295,7 @@ class Engine:
                         self.journal.move(action, "failed", owner=mine, note=why, result=dump(error))
                     return self._now(action)
             log.info("%s %s: unclear: %s", action.name, action.id, why)
-            look, item = await self._look(action, args, rule)
+            look, item = await self._judged_look(action, args, rule, before)
             if look == "there":
                 self._finish(action, None, item, f"no clear answer ({why}), but it is there")
                 return self._now(action)
@@ -296,6 +317,50 @@ class Engine:
         self.journal.move(action, "done", owner=self.owner, note=note, result=dump(result), value=value)
 
     # -- looking ------------------------------------------------------------------------------------------
+
+    def _look_id(self, action: Action, rule: Rule) -> str:
+        v = rule.verify.model_dump_json() if rule.verify else ""
+        return hashlib.sha256(json.dumps([action.name, v, rule.send], sort_keys=True).encode()).hexdigest()
+
+    def _look_is_proven(self, action: Action, rule: Rule) -> bool:
+        if rule.verify and rule.verify.trust:
+            return True
+        return self.journal.look_works(self._look_id(action, rule)) is True
+
+    async def _try_the_look(self, action: Action, args: Mapping[str, Any], rule: Rule, before: Look) -> None:
+        """After a call that worked, see whether the rule finds what is certainly there and wasn't before."""
+        after: Look = "unknown"
+        for _ in range(3):
+            after, _item = await self._look(action, args, rule, settle=False)
+            if after == "there":
+                break
+            await asyncio.sleep(self.config.settle)
+        if before == "absent" and after != "unknown":
+            self.journal.record_look(self._look_id(action, rule), after == "there")
+        if after == "absent":
+            log.error(
+                "the verify rule for %s doesn't work: action %s went through, but the rule doesn't find it. "
+                "Until that is fixed, you'll be asked when an answer gets lost.",
+                action.name,
+                action.id,
+            )
+
+    async def _judged_look(
+        self, action: Action, args: Mapping[str, Any], rule: Rule, before: Look | None, *, settle: bool = True
+    ) -> tuple[Look, Any]:
+        """A look, believed only as far as it has earned it.
+
+        A rule with a mistake in it finds nothing, and "it isn't there" would make us send twice. So that answer
+        counts only once the rule has found something. "It is there" counts if it can't be somebody else's: it has
+        our mark, or it wasn't there before.
+        """
+        look, item = await self._look(action, args, rule, settle=settle)
+        if look == "unknown" or self._look_is_proven(action, rule):
+            return look, item
+        if look == "there" and (before == "absent" or rule.looks_for_a_unique_mark):
+            self.journal.record_look(self._look_id(action, rule), True)
+            return look, item
+        return "unknown", None
 
     async def _look(
         self, action: Action, args: Mapping[str, Any], rule: Rule, *, settle: bool = True
@@ -325,9 +390,10 @@ class Engine:
                 continue
             items = []
             if not result.is_error:
-                items = [value_of(result)]
+                data = value_of(result)
+                items = data if isinstance(data, list) else [data]
                 if v.find:
-                    items = policy.lookup(items[0], v.find)
+                    items = policy.lookup(data, v.find)
                     if not isinstance(items, list):
                         log.warning("%s: %s has no list at %r", action.name, v.tool, v.find)
                         return "unknown", None
@@ -352,7 +418,8 @@ class Engine:
             if not unclear:
                 self.journal.move(action, "failed", owner=self.owner, note="cut off before it was sent")
                 return
-            look, item = await self._look(action, action.args, self.config.rule(action.server, action.tool))
+            rule = self.config.rule(action.server, action.tool, action.args)
+            look, item = await self._judged_look(action, action.args, rule, None)
             if look == "there":
                 self._finish(action, None, item, "cut off, but it is there")
             elif look == "absent":
@@ -379,19 +446,28 @@ class Engine:
             return "it is an undo itself"
         if action.server not in self.upstreams:
             return f"the server {action.server} isn't in the config"
-        if not self.config.rule(action.server, action.tool).undo:
+        spec = self.config.rule(action.server, action.tool, action.args).undo
+        if not spec:
             return "its tool has no undo rule"
+        try:
+            self._undo_args(action, spec)
+        except PolicyError as e:
+            return f"the undo rule doesn't fit: {e}"
         return None
+
+    def _undo_args(self, action: Action, spec: policy.Undo) -> dict[str, Any]:
+        context = {"args": action.args, "result": action.value, "marker": action.marker, "key": action.id}
+        filled: dict[str, Any] = policy.render(spec.args, context)
+        return filled
 
     async def undo(self, action: Action, *, by_person: bool = False) -> Outcome:
         """Reverse one action. Raises PolicyError if there is no way."""
         reason = self.why_not_undo(action)
-        spec = self.config.rule(action.server, action.tool).undo
+        spec = self.config.rule(action.server, action.tool, action.args).undo
         if reason or not spec:
             raise PolicyError(f"{action.id} can't be undone: {reason}")
-        context = {"args": action.args, "result": action.value, "marker": action.marker, "key": action.id}
-        args = policy.render(spec.args, context)
-        rule = self.config.rule(action.server, spec.tool)
+        args = self._undo_args(action, spec)
+        rule = self.config.rule(action.server, spec.tool, args)
         for _ in range(2):
             outcome = await self._start(
                 rule,
@@ -409,32 +485,51 @@ class Engine:
             self.journal.move(outcome.action, "approved", owner=None, note="approved by undoing it")
         return outcome
 
+    def undo_plan(self, actions: list[Action]) -> list[Step]:
+        """What undoing these would do, newest first."""
+        steps: list[Step] = []
+        stopped = False
+        for a in sorted(actions, key=lambda a: a.created, reverse=True):
+            if a.undoes or a.state in ("failed", "denied", "undone", "waiting"):
+                steps.append(Step(a, "nothing"))
+            elif stopped:
+                steps.append(Step(a, "not_reached", "not tried, because a later step couldn't be undone"))
+            elif a.state in ("sending", "unknown", "approved"):
+                # An approved one may still run, so what came before it isn't safe to reverse either.
+                steps.append(Step(a, "stops", f"it is {a.state}, not done"))
+                stopped = True
+            elif reason := self.why_not_undo(a):
+                steps.append(Step(a, "cannot", reason))
+            else:
+                spec = self.config.rule(a.server, a.tool, a.args).undo
+                assert spec  # noqa: S101 - why_not_undo has checked it
+                steps.append(Step(a, "undo", "", f"{a.server}.{spec.tool}", self._undo_args(a, spec)))
+        return steps
+
     async def undo_all(self, actions: list[Action], *, by_person: bool = False) -> list[tuple[Action, str]]:
         """Reverse several, newest first. Stops where an undo doesn't work; the rest is reported as not tried."""
         report: list[tuple[Action, str]] = []
         stopped = False
-        for action in sorted(actions, key=lambda a: a.created, reverse=True):
-            if action.undoes or action.state in ("failed", "denied", "undone", "waiting"):
+        for step in self.undo_plan(actions):
+            a = step.action
+            if step.plan == "nothing":
                 continue
             if stopped:
-                report.append((action, "not tried, because a later step couldn't be undone"))
-                continue
-            reason = self.why_not_undo(action)
-            if reason:
-                report.append((action, f"can't be undone: {reason}"))
-                stopped = action.state in ("sending", "unknown")
-                continue
-            try:
-                child = (await self.undo(action, by_person=by_person)).action
-            except PolicyError as e:
-                report.append((action, str(e)))
-                stopped = True
-                continue
-            if child.state == "done":
-                report.append((action, "undone"))
+                report.append((a, "not tried, because a later step couldn't be undone"))
+            elif step.plan != "undo":
+                report.append(
+                    (a, f"can't be undone: {step.reason}" if step.plan != "not_reached" else step.reason)
+                )
             else:
-                report.append((action, f"undo is {child.state} ({child.id}): {child.note}".rstrip(": ")))
-                stopped = True
+                try:
+                    child = (await self.undo(self._now(a), by_person=by_person)).action
+                    outcome = (
+                        "undone" if child.state == "done" else f"undo is {child.state} ({child.id}): {child.note}"
+                    )
+                except PolicyError as e:
+                    outcome = str(e)
+                stopped = outcome != "undone"
+                report.append((a, outcome.rstrip(": ")))
         return report
 
 

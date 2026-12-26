@@ -209,6 +209,74 @@ async def test_hidden_arguments_are_not_written_down(bank, make, journal):
     assert "s3cret" not in str(journal.get(out.action.id).args)
 
 
+# -- proving a rule before believing it --
+
+UNPROVEN = RULE | {"verify": RULE["verify"] | {"trust": False}}
+
+
+async def quiet(e):
+    while e._tasks:
+        await asyncio.sleep(0.01)
+
+
+async def test_absent_counts_only_after_the_rule_has_found_something(bank, make):
+    bank.faults = ["error_before"]
+    async with make(rule=UNPROVEN) as e:
+        out = await e.write("bank", "refund", PAY)
+        assert (out.action.state, bank.calls) == ("unknown", 1)  # is it absent, or is the rule wrong?
+        await e.write("bank", "refund", PAY | {"amount": 6})  # this works, and proves the rule
+        await quiet(e)
+        bank.faults = ["error_before"]
+        out = await e.write("bank", "refund", PAY | {"amount": 7})
+        assert (out.action.state, bank.calls) == ("done", 4)
+
+
+async def test_finding_our_mark_is_proof_enough(bank, make):
+    bank.faults = ["error_after"]
+    async with make(rule=UNPROVEN) as e:
+        assert (await e.write("bank", "refund", PAY)).action.state == "done"
+        bank.faults = ["error_before"]
+        assert (await e.write("bank", "refund", PAY | {"amount": 6})).action.state == "done"
+
+
+async def test_a_wrong_rule_is_noticed_and_never_makes_us_send_twice(bank, make, caplog):
+    wrong = UNPROVEN | {"verify": UNPROVEN["verify"] | {"match": {"nota": "{{marker}}"}}}
+    async with make(rule=wrong) as e:
+        await e.write("bank", "refund", PAY)
+        await quiet(e)
+        assert "doesn't work" in caplog.text
+        bank.faults = ["error_after"]
+        out = await e.write("bank", "refund", PAY | {"amount": 6})
+    assert (out.action.state, len(bank.refunds)) == ("unknown", 2)
+
+
+async def test_somebody_elses_refund_is_not_taken_for_ours(bank, make):
+    """Comparing the amount only: an older refund of 5 is there already."""
+    vague = {"verify": UNPROVEN["verify"] | {"match": {"amount": "{{args.amount}}"}}}
+    bank._pay("c1", 5, "an older one")
+    bank.faults = ["error_before"]
+    async with make(rule=vague) as e:
+        assert (await e.write("bank", "refund", PAY)).action.state == "unknown"
+        bank.faults = ["error_after"]
+        out = await e.write("bank", "refund", PAY | {"amount": 6})  # there was no refund of 6 before
+    assert out.action.state == "done"
+
+
+# -- one tool that does several things --
+
+
+async def test_rules_by_argument(bank, make):
+    rules = [{"when": {"amount": {"gt": 100}}, "approve": True}, {"when": {"amount": 1}, "kind": "read"}, RULE]
+    async with make(rule=rules) as e:
+        assert (await e.write("bank", "refund", PAY | {"amount": 101})).action.state == "waiting"
+        assert (await e.write("bank", "refund", PAY | {"amount": "lots"})).action.state == "waiting"
+        assert not e.is_write("bank", "refund", {"amount": 1})
+        assert e.is_write("bank", "refund", PAY)
+        assert e.is_write("bank", "refund")
+        out = await e.write("bank", "refund", PAY)
+    assert bank.refunds[1]["note"] == out.action.marker
+
+
 # -- crashes --
 
 
@@ -341,6 +409,14 @@ async def test_what_cannot_be_undone_is_said(bank, make):
         await e.write("bank", "refund", PAY)
         report = await e.undo_all(e.journal.recent())
     assert "no undo rule" in report[0][1]
+
+
+async def test_can_be_undone_is_only_said_if_it_can(bank, make):
+    bank.faults = ["error_after"]
+    async with make(rule={"undo": RULE["undo"]}) as e:
+        out = await e.write("bank", "refund", PAY)
+        e.journal.decide(out.action, "happened")  # but nobody knows its id
+        assert "result.id" in e.why_not_undo(e.journal.get(out.action.id))
 
 
 async def test_an_agent_needs_approval_to_undo_but_a_person_does_not(bank, make):

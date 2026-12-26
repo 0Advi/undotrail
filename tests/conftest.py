@@ -21,13 +21,20 @@ RULE = {
         "args": {"charge": "{{args.charge}}"},
         "find": "refunds",
         "match": {"note": "{{marker}}"},
+        "trust": True,
     },
     "undo": {"tool": "cancel_refund", "args": {"id": "{{result.id}}"}},
 }
 
 
 CANCEL = {
-    "verify": {"tool": "get_refund", "args": {"id": "{{args.id}}"}, "missing_error": "no refund", "gone": True}
+    "verify": {
+        "tool": "get_refund",
+        "args": {"id": "{{args.id}}"},
+        "missing_error": "no refund",
+        "gone": True,
+        "trust": True,
+    }
 }
 
 

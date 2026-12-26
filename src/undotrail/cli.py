@@ -19,7 +19,7 @@ import yaml
 from . import __version__
 from .engine import Engine
 from .journal import Action, Journal
-from .policy import Config, PolicyError, load
+from .policy import Config, PolicyError, Rule, load
 from .server import Gateway
 from .upstream import NotSent
 
@@ -194,6 +194,21 @@ def init(path: Path, source: Path | None) -> int:
     return 0
 
 
+def protection(rule: Rule) -> str:
+    parts = ["never twice"]
+    if rule.verify:
+        parts.append("checks lost answers")
+    elif rule.safe_to_resend:
+        parts.append("safe to resend")
+    else:
+        parts.append("a lost answer needs you")
+    if rule.undo:
+        parts.append("can be undone")
+    if rule.approve:
+        parts.append("asks you" if rule.approve is True else "sometimes asks you")
+    return ", ".join(parts)
+
+
 async def check(config: Config) -> int:
     """Show each tool's protection, and find rules that point at tools that don't exist."""
     problems: list[str] = []
@@ -207,23 +222,21 @@ async def check(config: Config) -> int:
             continue
         print(f"{name}")
         for tool in sorted(tools):
-            rule = config.rule(name, tool)
+            rules = [r for r in config.rules(name, tool) if r.kind != "read"] or [Rule()]
             if not engine.is_write(name, tool):
                 print(f"  {tool:<32} reads")
                 continue
-            parts = ["never twice"]
-            parts.append("checks lost answers" if rule.verify else "safe to resend" if rule.safe_to_resend else "")
-            parts.append("can be undone" if rule.undo else "")
-            parts.append("asks you" if rule.approve is True else "sometimes asks you" if rule.approve else "")
-            gaps = [] if rule.verify or rule.safe_to_resend else ["a lost answer needs you"]
-            print(f"  {tool:<32} changes things: {', '.join(x for x in [*parts, *gaps] if x)}")
-        for full, rule in config.tools.items():
+            for rule in rules:
+                case = f"{tool} ({', '.join(f'{k}: {v}' for k, v in rule.when.items())})" if rule.when else tool
+                print(f"  {case:<32} changes things: {protection(rule)}")
+        for full, found in config.tools.items():
             server, _, tool = full.partition(".")
             if server != name:
                 continue
             exact = not set(full) & set("*?[")
             needed = [tool] if exact else []
-            needed += [x.tool for x in (rule.verify, rule.undo) if x]
+            rules = found if isinstance(found, list) else [found]
+            needed += [x.tool for rule in rules for x in (rule.verify, rule.undo) if x]
             problems += [
                 f"the rule for {full} needs {t}, which {name} doesn't have" for t in needed if t not in tools
             ]
