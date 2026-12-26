@@ -215,7 +215,7 @@ UNPROVEN = RULE | {"verify": RULE["verify"] | {"trust": False}}
 
 
 async def quiet(e):
-    while e._tasks:
+    while e._tasks:  # noqa: ASYNC110
         await asyncio.sleep(0.01)
 
 
