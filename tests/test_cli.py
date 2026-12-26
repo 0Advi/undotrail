@@ -12,6 +12,7 @@ import yaml
 from mcp import Client, StdioServerParameters
 
 from undotrail.demo.run import config as demo_config
+from undotrail.journal import Journal
 from undotrail.upstream import text_of
 
 ME = [sys.executable, "-m", "undotrail"]
@@ -90,3 +91,28 @@ def test_errors_are_readable(tmp_path):
     out = cli(tmp_path, "log", ok=False)
     assert "undotrail init" in out
     assert "Traceback" not in out
+
+
+def test_the_demo_shows_what_the_readme_says(tmp_path):
+    out = cli(tmp_path, "demo")
+    before, after = out.split("With undotrail")
+    assert "2 refunds, 1000 paid" in before
+    assert after.count("1 refund, 500 paid") == 2
+    assert "0 refunds, 0 paid" in after
+
+
+def test_decisions_from_the_terminal(folder):
+    journal = Journal(folder / "journal.db")
+    ids = [
+        journal.claim(
+            run="r", server="bank", tool="refund", args={}, fingerprint=s, state=s, owner=None, window=0
+        )[0].id
+        for s in ("waiting", "unknown", "done")
+    ]  # fmt: skip
+    assert "denied" in cli(folder, "deny", ids[0])
+    assert "is denied, not waiting" in cli(folder, "approve", ids[0], ok=False)
+    assert "failed" in cli(folder, "resolve", ids[1], "nothing")
+    assert "no action starts with 'zz'" in cli(folder, "show", "zz", ok=False)
+    assert "pass the id" in cli(folder, "undo", ok=False)
+    assert [journal.get(i).state for i in ids] == ["denied", "failed", "done"]
+    journal.close()
