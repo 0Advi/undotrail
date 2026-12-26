@@ -66,3 +66,8 @@ files = ["src"]
 asyncio_mode = "auto"
 testpaths = ["tests"]
 addopts = "-n auto --dist worksteal"
+
+[tool.coverage.run]
+source = ["undotrail"]
+patch = ["subprocess"]  # the commands and the gateway run as processes of their own
+omit = ["*/demo/bank.py"]  # the pretend service that the tests break
