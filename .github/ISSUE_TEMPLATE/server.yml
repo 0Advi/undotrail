@@ -1,0 +1,8 @@
+name: Rules for a server
+description: Ask for ready-made rules for an MCP server, or offer yours
+body:
+  - type: input
+    attributes: { label: Which MCP server? }
+    validations: { required: true }
+  - type: textarea
+    attributes: { label: Which tools matter, and how can one see whether they worked? }

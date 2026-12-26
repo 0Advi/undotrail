@@ -1,0 +1,15 @@
+name: Something went wrong
+description: A double action, a lost action, a crash, or a confusing message
+body:
+  - type: textarea
+    attributes: { label: What happened, and what did you expect? }
+    validations: { required: true }
+  - type: textarea
+    attributes:
+      label: The action's history
+      description: "`undotrail show ID`. Take out anything private: arguments are shown as they were sent."
+      render: text
+  - type: textarea
+    attributes: { label: The rule for the tool (without keys), render: yaml }
+  - type: input
+    attributes: { label: "`undotrail --version`, and your system" }

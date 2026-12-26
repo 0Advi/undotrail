@@ -1,0 +1,253 @@
+"""The config file: which servers to stand in front of, and the rules for their tools."""
+
+from __future__ import annotations
+
+import fnmatch
+import operator
+import os
+import re
+from collections.abc import Callable, Mapping
+from pathlib import Path
+from typing import Any, Literal
+
+import yaml
+from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
+
+PLACEHOLDER = re.compile(r"\{\{\s*([\w.]+)\s*\}\}")
+ENV = re.compile(r"\$\{(\w+)\}")
+ROOTS = {"args", "result", "marker", "key"}
+
+
+class PolicyError(Exception):
+    """The config file, or a rule applied to real data, doesn't work."""
+
+
+class _Model(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+
+class Verify(_Model):
+    """A read that shows whether the action took effect.
+
+    It did if an item matches, or with `gone` if none does. `missing_error` is what the server says about an item
+    that doesn't exist, for tools that report that as an error.
+    """
+
+    tool: str
+    args: dict[str, Any] = Field(default_factory=dict)
+    find: str | None = None
+    match: dict[str, Any] = Field(default_factory=dict)
+    missing_error: str | None = None
+    gone: bool = False
+
+    @model_validator(mode="after")
+    def _says_something(self) -> Verify:
+        if not self.match and not self.missing_error:
+            raise ValueError("verify needs `match` or `missing_error`, or it would always say the same")
+        if self.missing_error:
+            re.compile(self.missing_error)
+        return self
+
+
+class Undo(_Model):
+    """The call that reverses this one."""
+
+    tool: str
+    args: dict[str, Any] = Field(default_factory=dict)
+
+
+class Rule(_Model):
+    kind: Literal["read", "write"] | None = None
+    send: dict[str, Any] = Field(default_factory=dict)
+    verify: Verify | None = None
+    undo: Undo | None = None
+    approve: bool | dict[str, Any] = False
+    identity: list[str] | None = None
+    idempotent: bool = False
+    redact: list[str] = Field(default_factory=list)
+    window: float | None = Field(default=None, ge=0)
+    timeout: float | None = Field(default=None, gt=0)
+
+    @model_validator(mode="after")
+    def _roots(self) -> Rule:
+        allowed = {"send": ROOTS - {"result"}, "verify": ROOTS - {"result"}, "undo": ROOTS}
+        for part, ok in allowed.items():
+            value = getattr(self, part)
+            raw = value.model_dump() if isinstance(value, BaseModel) else value
+            for name in _names(raw):
+                if name.split(".")[0] not in ok:
+                    options = ", ".join(sorted(ok))
+                    raise ValueError(f"{part}: {{{{{name}}}}} isn't available here (use {options})")
+        if self.kind == "read" and (self.send or self.verify or self.undo or self.approve):
+            raise ValueError("a read can't have send, verify, undo or approve")
+        return self
+
+    @property
+    def safe_to_resend(self) -> bool:
+        """The server itself drops a repeat, because it gets our key or the action is naturally repeatable."""
+        return self.idempotent or any(name == "key" for name in _names(self.send))
+
+    def needs_approval(self, args: Mapping[str, Any]) -> bool:
+        if isinstance(self.approve, bool):
+            return self.approve
+        # An argument that is missing or of another type can't be judged, so a person decides.
+        return any(judge(lookup(args, path), want) is not False for path, want in self.approve.items())
+
+
+class Server(_Model):
+    command: str | None = None
+    args: list[str] = Field(default_factory=list)
+    env: dict[str, str] = Field(default_factory=dict)
+    cwd: str | None = None
+    url: str | None = None
+    headers: dict[str, str] = Field(default_factory=dict)
+
+    @model_validator(mode="after")
+    def _one_way(self) -> Server:
+        if bool(self.command) == bool(self.url):
+            raise ValueError("a server needs either `command` or `url`")
+        return self
+
+
+class Config(_Model):
+    servers: dict[str, Server] = Field(min_length=1)
+    tools: dict[str, Rule] = Field(default_factory=dict)
+    journal: str = "~/.undotrail/journal.db"
+    window: float = Field(default=86400, ge=0)
+    timeout: float = Field(default=60, gt=0)
+    settle: float = Field(default=2, ge=0)
+    retries: int = Field(default=2, ge=0, le=10)
+    approval_wait: float = Field(default=0, ge=0)
+    lease: float = Field(default=10, gt=0)
+
+    @model_validator(mode="after")
+    def _names_match(self) -> Config:
+        for name in self.servers:
+            if not re.fullmatch(r"[A-Za-z0-9_-]+", name) or "__" in name:
+                raise ValueError(f"server name {name!r}: use letters, digits, - and single _")
+        for name in self.tools:
+            server = name.partition(".")[0]
+            if "." not in name or not any(fnmatch.fnmatchcase(s, server) for s in self.servers):
+                raise ValueError(f"tool rule {name!r}: write it as server.tool, with a server from `servers`")
+        return self
+
+    def rule(self, server: str, tool: str) -> Rule:
+        """The exact rule for a tool, or the first pattern that fits, or an empty rule."""
+        full = f"{server}.{tool}"
+        if full in self.tools:
+            return self.tools[full]
+        return next((r for pattern, r in self.tools.items() if fnmatch.fnmatchcase(full, pattern)), Rule())
+
+    @property
+    def journal_path(self) -> Path:
+        return Path(self.journal).expanduser()
+
+
+def load(path: Path) -> Config:
+    try:
+        raw = yaml.safe_load(path.read_text())
+    except FileNotFoundError:
+        raise PolicyError(f"no config file at {path}; `undotrail init` makes one") from None
+    except yaml.YAMLError as e:
+        raise PolicyError(f"{path} isn't valid YAML: {e}") from None
+    if not isinstance(raw, dict):
+        raise PolicyError(f"{path} is empty or isn't a mapping")
+    try:
+        config = Config.model_validate(_expand_env(raw))
+    except ValidationError as e:
+        lines = [f"  {'.'.join(str(p) for p in err['loc'])}: {err['msg']}" for err in e.errors()]
+        raise PolicyError(f"{path}:\n" + "\n".join(lines)) from None
+    journal = config.journal_path
+    if not journal.is_absolute():
+        config.journal = str((path.parent / journal).resolve())
+    return config
+
+
+def _expand_env(value: Any) -> Any:
+    if isinstance(value, dict):
+        return {k: _expand_env(v) for k, v in value.items()}
+    if isinstance(value, list):
+        return [_expand_env(v) for v in value]
+    if isinstance(value, str):
+
+        def get(m: re.Match[str]) -> str:
+            if m[1] not in os.environ:
+                raise PolicyError(f"the environment variable {m[1]} isn't set")
+            return os.environ[m[1]]
+
+        return ENV.sub(get, value)
+    return value
+
+
+def _names(value: Any) -> list[str]:
+    if isinstance(value, dict):
+        return [n for v in value.values() for n in _names(v)]
+    if isinstance(value, list):
+        return [n for v in value for n in _names(v)]
+    return PLACEHOLDER.findall(value) if isinstance(value, str) else []
+
+
+class _Missing:
+    def __repr__(self) -> str:
+        return "missing"
+
+
+MISSING = _Missing()
+
+
+def lookup(data: Any, path: str) -> Any:
+    """`a.b.0` in nested dicts and lists, or MISSING."""
+    for part in path.split("."):
+        if isinstance(data, Mapping) and part in data:
+            data = data[part]
+        elif isinstance(data, list) and part.isdigit() and int(part) < len(data):
+            data = data[int(part)]
+        else:
+            return MISSING
+    return data
+
+
+def render(template: Any, context: Mapping[str, Any]) -> Any:
+    """Fill in placeholders. A string that is one placeholder keeps the type of its value."""
+    if isinstance(template, dict):
+        return {k: render(v, context) for k, v in template.items()}
+    if isinstance(template, list):
+        return [render(v, context) for v in template]
+    if not isinstance(template, str):
+        return template
+
+    def get(name: str) -> Any:
+        value = lookup(context, name)
+        if value is MISSING or (value is None and name.startswith("result")):
+            raise PolicyError(f"{{{{{name}}}}} has no value")
+        return value
+
+    whole = PLACEHOLDER.fullmatch(template.strip())
+    return get(whole[1]) if whole else PLACEHOLDER.sub(lambda m: str(get(m[1])), template)
+
+
+_OPS: dict[str, Callable[[Any, Any], Any]] = {
+    "contains": operator.contains,
+    "gt": operator.gt,
+    "gte": operator.ge,
+    "lt": operator.lt,
+    "lte": operator.le,
+    "in": lambda value, options: value in options,
+    "not": operator.ne,
+}
+
+
+def judge(value: Any, want: Any) -> bool | None:
+    """Whether a value is as wanted. None if they can't be compared."""
+    if not (isinstance(want, dict) and want and set(want) <= _OPS.keys()):
+        return None if value is MISSING else bool(value == want)
+    if value is MISSING:
+        return None
+    try:
+        return all(_OPS[op](value, x) for op, x in want.items())
+    except TypeError:
+        return None
+
+
+def matches(data: Any, wanted: Mapping[str, Any]) -> bool:
+    return all(judge(lookup(data, path), want) is True for path, want in wanted.items())

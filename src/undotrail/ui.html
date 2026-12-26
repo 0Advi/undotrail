@@ -1,0 +1,90 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>undotrail</title>
+<style>
+  :root { color-scheme: light dark; --bg:#fbfaf7; --fg:#22211e; --dim:#6b675f; --line:#dedad0; --card:#fff;
+    --done:#2f6f4f; --wait:#8a5a00; --bad:#a8321f; --off:#6b675f; --act:#1f4f8a; }
+  @media (prefers-color-scheme: dark) { :root { --bg:#191817; --fg:#ebe8e1; --dim:#a19c91; --line:#38352f;
+    --card:#211f1d; --done:#7cc7a0; --wait:#e0ad54; --bad:#ef8a76; --off:#a19c91; --act:#8bb7ee; } }
+  * { box-sizing: border-box }
+  body { margin:0; background:var(--bg); color:var(--fg); font:15px/1.5 system-ui,sans-serif }
+  main { max-width:900px; margin:0 auto; padding:28px 20px 60px }
+  h1 { font-size:20px; margin:0 } header { display:flex; gap:16px; align-items:baseline; flex-wrap:wrap }
+  header p { margin:0; color:var(--dim) } nav { margin:18px 0; display:flex; gap:6px; flex-wrap:wrap }
+  button { font:inherit; font-size:14px; padding:4px 12px; border:1px solid var(--line); border-radius:6px;
+    background:var(--card); color:var(--fg); cursor:pointer }
+  button:hover { border-color:var(--act) } button:focus-visible { outline:2px solid var(--act); outline-offset:2px }
+  button[aria-pressed=true] { background:var(--fg); color:var(--bg) } button:disabled { opacity:.5 }
+  h2 { font-size:13px; font-weight:600; color:var(--dim); margin:24px 0 4px }
+  article { border-top:1px solid var(--line); padding:12px 0; display:grid; grid-template-columns:84px 1fr auto;
+    gap:4px 14px; align-items:start }
+  .state { font-weight:600 } .done{color:var(--done)} .waiting,.approved,.sending{color:var(--wait)}
+  .unknown,.failed{color:var(--bad)} .undone,.denied{color:var(--off)}
+  .tool { font-weight:600 } .note,.meta { color:var(--dim); font-size:14px; overflow-wrap:anywhere }
+  code { font:13px/1.5 ui-monospace,monospace; overflow-wrap:anywhere; white-space:pre-wrap }
+  .do { display:flex; gap:6px; flex-wrap:wrap; justify-content:flex-end }
+  #msg { min-height:1.5em; color:var(--bad) } ol { margin:6px 0 0; padding-left:18px; color:var(--dim); font-size:13px }
+  @media (max-width:600px) { article { grid-template-columns:1fr } .do { justify-content:flex-start } }
+</style>
+<main>
+  <header><h1>undotrail</h1><p id="sum"></p></header>
+  <nav id="nav" aria-label="Filter"></nav>
+  <p id="msg" role="status"></p>
+  <section id="list"></section>
+</main>
+<script>
+const token = location.hash.slice(1) || sessionStorage.token || "";
+if (location.hash) { sessionStorage.token = token; history.replaceState(null, "", "/"); }
+const $ = id => document.getElementById(id);
+const el = (tag, cls, text) => { const e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; };
+const api = async (path, method = "GET") => {
+  const r = await fetch(path, { method, headers: { "X-Token": token } });
+  const d = await r.json().catch(() => ({ error: r.statusText }));
+  if (!r.ok) throw new Error(d.error || r.statusText);
+  return d;
+};
+const FILTERS = { "All": () => true, "Needs you": a => ["waiting", "unknown"].includes(a.state), "Done": a => a.state === "done", "Undone": a => a.state === "undone" };
+const ASK = { deny: "Say no to this action?", undo: "Undo this action now?", happened: "Have you checked that this DID happen?", nothing: "Have you checked that this did NOT happen? It may then run again." };
+const LABEL = { approve: "Approve", deny: "Deny", happened: "It happened", nothing: "It didn't", undo: "Undo" };
+let filter = "All", last = "", open = new Set(), busy = false;
+async function act(id, verb) {
+  if (ASK[verb] && !confirm(ASK[verb])) return;
+  busy = true; $("msg").textContent = verb === "undo" ? "Undoing…" : "";
+  document.querySelectorAll(".do button").forEach(b => b.disabled = true);
+  try { await api(`/api/actions/${id}/${verb}`, "POST"); $("msg").textContent = ""; }
+  catch (e) { $("msg").textContent = e.message; }
+  busy = false; last = ""; load();
+}
+function draw(actions) {
+  const need = actions.filter(FILTERS["Needs you"]).length;
+  $("sum").textContent = `${actions.length} latest actions` + (need ? `, ${need} waiting for you` : "");
+  $("nav").replaceChildren(...Object.keys(FILTERS).map(name => {
+    const b = el("button", "", name); b.setAttribute("aria-pressed", name === filter);
+    b.onclick = () => { filter = name; draw(actions); }; return b; }));
+  const shown = actions.filter(FILTERS[filter]), out = []; let run;
+  for (const a of shown) {
+    if (a.run !== run) { run = a.run; out.push(el("h2", "", `Session ${run}, ${new Date(a.created * 1000).toLocaleString()}`)); }
+    const row = el("article"), mid = el("div"), doing = el("div", "do");
+    row.append(el("div", `state ${a.state}`, a.state));
+    mid.append(el("div", "tool", (a.undoes ? "undo: " : "") + a.tool), el("code", "", JSON.stringify(a.args)));
+    if (a.note) mid.append(el("div", "note", a.note));
+    const meta = el("div", "meta", `${a.id}, ${a.attempts} ${a.attempts === 1 ? "try" : "tries"}`); mid.append(meta);
+    if (open.has(a.id)) { const ol = el("ol"); a.events.forEach(e => ol.append(el("li", "", `${new Date(e.at * 1000).toLocaleTimeString()} ${e.state} ${e.note}`))); mid.append(ol); }
+    const verbs = [...(a.state === "waiting" ? ["approve", "deny"] : a.state === "unknown" ? ["happened", "nothing"] : []), ...(a.can_undo ? ["undo"] : [])];
+    for (const v of verbs) { const b = el("button", "", LABEL[v]); b.onclick = () => act(a.id, v); doing.append(b); }
+    const h = el("button", "", open.has(a.id) ? "Hide" : "History"); h.onclick = () => { open.has(a.id) ? open.delete(a.id) : open.add(a.id); draw(actions); };
+    doing.append(h); row.append(mid, doing); out.push(row);
+  }
+  if (!shown.length) out.push(el("p", "note", filter === "All" ? "Nothing yet. Actions appear here as soon as your agent changes something." : "Nothing here."));
+  $("list").replaceChildren(...out);
+}
+async function load() {
+  if (busy) return;
+  try { const d = await api("/api/actions"), s = JSON.stringify(d); if (s !== last) { last = s; draw(d); } if ($("msg").dataset.off) { $("msg").textContent = ""; delete $("msg").dataset.off; } }
+  catch (e) { $("msg").textContent = `Can't reach undotrail: ${e.message}`; $("msg").dataset.off = 1; }
+}
+load(); setInterval(load, 1500);
+</script>
+</html>

@@ -1,0 +1,68 @@
+[project]
+name = "undotrail"
+version = "0.1.0"
+description = "A safety layer between AI agents and their MCP tools: no accidental double actions, a record of everything, and undo."
+readme = "README.md"
+license = "MIT"
+license-files = ["LICENSE"]
+authors = [{ name = "0Advi" }]
+requires-python = ">=3.11"
+keywords = ["mcp", "ai-agents", "idempotency", "undo", "reliability", "saga"]
+classifiers = [
+    "Development Status :: 3 - Alpha",
+    "Environment :: Console",
+    "Intended Audience :: Developers",
+    "Operating System :: MacOS",
+    "Operating System :: POSIX :: Linux",
+    "Programming Language :: Python :: 3",
+    "Topic :: Software Development :: Libraries",
+]
+dependencies = [
+    "mcp>=2.4.1,<3",
+    "pyyaml>=6.0.2",
+    "httpx2>=2.10",
+    "pydantic>=2.12",
+    "starlette>=0.48",
+    "uvicorn>=0.31.1",
+]
+
+[project.urls]
+Homepage = "https://github.com/0Advi/undotrail"
+Issues = "https://github.com/0Advi/undotrail/issues"
+Changelog = "https://github.com/0Advi/undotrail/blob/main/CHANGELOG.md"
+
+[project.scripts]
+undotrail = "undotrail.cli:main"
+
+[build-system]
+requires = ["uv_build>=0.13.0,<0.14.0"]
+build-backend = "uv_build"
+
+[dependency-groups]
+dev = [
+    "mypy>=2.5.0",
+    "pytest>=9.2.0",
+    "pytest-asyncio>=1.5.0",
+    "pytest-cov>=7.1.0",
+    "pytest-xdist>=3.9.0",
+    "ruff>=0.17.8",
+    "types-pyyaml>=6.0.12",
+]
+
+[tool.ruff]
+line-length = 115
+[tool.ruff.lint]
+select = ["E", "F", "I", "B", "UP", "ASYNC", "S", "RUF", "SIM"]
+ignore = ["RUF001", "ASYNC109"]
+[tool.ruff.lint.per-file-ignores]
+"tests/*" = ["S"]
+"bench/*" = ["S"]
+
+[tool.mypy]
+strict = true
+files = ["src"]
+
+[tool.pytest.ini_options]
+asyncio_mode = "auto"
+testpaths = ["tests"]
+addopts = "-n auto --dist worksteal"
