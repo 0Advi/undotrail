@@ -27,6 +27,7 @@
 | `undo` | `tool` and `args` of the call that reverses this one |
 | `approve` | `true`, or conditions on arguments: ask if **any** of them is met or can't be judged |
 | `identity` | The arguments that make two calls the same, for example `[charge, amount]`. Default: all |
+| `ignore` | Arguments that don't tell two calls apart, for example a request id that the model makes up anew each time. What `send` fills in is ignored anyway, and hidden from the agent |
 | `idempotent: true` | Repeating this does no harm, so it may simply be sent again |
 | `redact` | Arguments that aren't written to the journal. Rules can't use them after a crash |
 | `window`, `timeout` | As above, for this tool |
@@ -36,6 +37,7 @@
 | | |
 |---|---|
 | `{{args.name}}` | An argument of the call, before `send` |
+| `{{args.name?}}` | The same, or nothing if the call doesn't have it: `body: "{{args.body?}} {{marker}}"` |
 | `{{marker}}` | A short unique text for this action, such as `ut-3f9a0c…` |
 | `{{key}}` | A unique idempotency key for this action, the same on each try |
 | `{{result.id}}` | From the answer (only in `undo`). Lists work with numbers: `{{result.items.0.id}}` |

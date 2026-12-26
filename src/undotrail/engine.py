@@ -34,9 +34,7 @@ class Outcome:
     repeat: bool
 
 
-def fingerprint(server: str, tool: str, args: Mapping[str, Any], identity: list[str] | None, again: str) -> str:
-    if identity is not None:
-        args = {k: v for k, v in args.items() if k in identity}
+def fingerprint(server: str, tool: str, args: Mapping[str, Any], again: str = "") -> str:
     raw = json.dumps([server, tool, _plain(args), again], sort_keys=True, separators=(",", ":"))
     return hashlib.sha256(raw.encode()).hexdigest()
 
@@ -126,7 +124,7 @@ class Engine:
             server=server,
             tool=tool,
             args=args,
-            print_=fingerprint(server, tool, args, rule.identity, again),
+            print_=fingerprint(server, tool, rule.same_call(args), again),
             window=self._window(rule, None),
             approval=rule.needs_approval(args),
         )

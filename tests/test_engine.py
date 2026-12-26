@@ -128,6 +128,24 @@ async def test_an_unknown_that_had_no_effect_is_sent_by_the_next_call(bank, make
     assert (out.action.state, len(bank.refunds)) == ("done", 1)
 
 
+async def test_a_key_that_the_model_makes_up_does_not_hide_a_repeat(bank, make):
+    async with make(tools={"bank.keyed_refund": {"ignore": ["key"]}}) as e:
+        await e.write("bank", "keyed_refund", PAY | {"key": "k-1"})
+        assert (await e.write("bank", "keyed_refund", PAY | {"key": "k-2"})).repeat
+    async with make(tools={"bank.keyed_refund": KEYED}) as e:
+        await e.write("bank", "keyed_refund", {"charge": "c2", "amount": 1, "key": "k-1"})
+        assert (await e.write("bank", "keyed_refund", {"charge": "c2", "amount": 1, "key": "k-2"})).repeat
+    assert len(bank.refunds) == 2
+
+
+async def test_an_optional_text_field_carries_the_marker(bank, make):
+    async with make(rule=RULE | {"send": {"note": "{{args.note?}} {{marker}}"}, "verify": None}) as e:
+        a = await e.write("bank", "refund", PAY)
+        b = await e.write("bank", "refund", PAY | {"note": "sorry"})
+    assert bank.refunds[1]["note"] == f" {a.action.marker}"
+    assert bank.refunds[2]["note"] == f"sorry {b.action.marker}"
+
+
 KEYED = {"send": {"key": "{{key}}"}}
 
 
@@ -198,7 +216,7 @@ def crashed(e: Engine, *, sent: bool, args: dict = PAY):
     """An action that a process left behind."""
     action, _ = e.journal.claim(
         run="old", server="bank", tool="refund", args=args, state="sending", owner="gone", window=None,
-        fingerprint=fingerprint("bank", "refund", args, None, ""),
+        fingerprint=fingerprint("bank", "refund", {k: v for k, v in args.items() if k != "note"}),
     )  # fmt: skip
     if sent:
         assert e.journal.move(action, "sending", owner="gone", sent=True)

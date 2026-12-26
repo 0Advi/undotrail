@@ -40,6 +40,16 @@ async def test_tools_and_calls(bank, make):
         assert bank.refunds == {}
 
 
+async def test_the_agent_does_not_see_what_we_fill_in(bank, make):
+    keyed = {"bank.keyed_refund": {"send": {"key": "{{key}}"}}}
+    async with make(tools=keyed) as e, Client(Gateway(e).server) as agent:
+        tool = next(t for t in (await agent.list_tools()).tools if t.name == "keyed_refund")
+        assert "key" not in tool.input_schema["properties"]
+        assert "key" not in tool.input_schema["required"]
+        assert not (await agent.call_tool("keyed_refund", PAY)).is_error
+    assert len(next(iter(bank.keys))) == 16
+
+
 async def test_what_the_agent_reads_when_it_did_not_work(bank, make):
     async with make(rule=RULE | {"approve": {"amount": {"gt": 100}}}) as e, Client(Gateway(e).server) as agent:
         waiting = await agent.call_tool("refund", {"charge": "c1", "amount": 500})

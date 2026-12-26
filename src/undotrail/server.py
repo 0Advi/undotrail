@@ -139,7 +139,12 @@ class Gateway:
                 if self.engine.is_write(name, tool.name):
                     schema = copy.deepcopy(tool.input_schema)
                     schema.setdefault("type", "object")
-                    schema.setdefault("properties", {})[AGAIN] = {"type": "string", "description": AGAIN_HELP}
+                    properties = schema.setdefault("properties", {})
+                    for filled in self.engine.config.rule(name, tool.name).filled:
+                        properties.pop(filled, None)
+                        if filled in schema.get("required", []):
+                            schema["required"].remove(filled)
+                    properties[AGAIN] = {"type": "string", "description": AGAIN_HELP}
                     # An answer that was found by looking needn't have the promised shape.
                     shown = shown.model_copy(update={"input_schema": schema, "output_schema": None})
                 tools.append(shown)

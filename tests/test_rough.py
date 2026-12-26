@@ -146,8 +146,8 @@ async def test_odd_arguments(bank, make, args):
 
 
 def test_the_same_call_in_other_words():
-    def fp(args, identity=None):
-        return fingerprint("s", "t", args, identity, "")
+    def fp(args):
+        return fingerprint("s", "t", args)
 
     assert fp({"a": 5, "b": [1.0]}) == fp({"b": [1], "a": 5.0})
     assert fp({"a": 5}) != fp({"a": "5"})

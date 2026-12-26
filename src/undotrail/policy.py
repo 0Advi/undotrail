@@ -13,7 +13,8 @@ from typing import Any, Literal
 import yaml
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
 
-PLACEHOLDER = re.compile(r"\{\{\s*([\w.]+)\s*\}\}")
+# A question mark after the name means: if there is no such value, put nothing there.
+PLACEHOLDER = re.compile(r"\{\{\s*([\w.]+\??)\s*\}\}")
 ENV = re.compile(r"\$\{(\w+)\}")
 ROOTS = {"args", "result", "marker", "key"}
 
@@ -63,6 +64,7 @@ class Rule(_Model):
     undo: Undo | None = None
     approve: bool | dict[str, Any] = False
     identity: list[str] | None = None
+    ignore: list[str] = Field(default_factory=list)
     idempotent: bool = False
     redact: list[str] = Field(default_factory=list)
     window: float | None = Field(default=None, ge=0)
@@ -81,6 +83,17 @@ class Rule(_Model):
         if self.kind == "read" and (self.send or self.verify or self.undo or self.approve):
             raise ValueError("a read can't have send, verify, undo or approve")
         return self
+
+    @property
+    def filled(self) -> set[str]:
+        """What we fill in whatever the agent says. It needn't see this, and it doesn't tell calls apart."""
+        return {k for k, template in self.send.items() if not any(n.startswith("args.") for n in _names(template))}
+
+    def same_call(self, args: Mapping[str, Any]) -> dict[str, Any]:
+        """The arguments that make two calls the same."""
+        if self.identity is not None:
+            return {k: v for k, v in args.items() if k in self.identity}
+        return {k: v for k, v in args.items() if k not in self.filled and k not in self.ignore}
 
     @property
     def safe_to_resend(self) -> bool:
@@ -184,7 +197,7 @@ def _names(value: Any) -> list[str]:
         return [n for v in value.values() for n in _names(v)]
     if isinstance(value, list):
         return [n for v in value for n in _names(v)]
-    return PLACEHOLDER.findall(value) if isinstance(value, str) else []
+    return [n.rstrip("?") for n in PLACEHOLDER.findall(value)] if isinstance(value, str) else []
 
 
 class _Missing:
@@ -217,7 +230,10 @@ def render(template: Any, context: Mapping[str, Any]) -> Any:
         return template
 
     def get(name: str) -> Any:
-        value = lookup(context, name)
+        optional = name.endswith("?")
+        value = lookup(context, name.rstrip("?"))
+        if optional and (value is MISSING or value is None):
+            return ""
         if value is MISSING or (value is None and name.startswith("result")):
             raise PolicyError(f"{{{{{name}}}}} has no value")
         return value
